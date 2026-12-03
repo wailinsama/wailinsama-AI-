@@ -1,0 +1,46 @@
+{
+  "name": "dsh-study-archive",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "AI 对话学习档案：选段就地解释，沉淀为可复盘的学习档案",
+  "license": "MIT",
+  "main": "lib/plugin/index.js",
+  "exports": {
+    ".": "./lib/plugin/index.js",
+    "./client": "./lib/plugin/client.bundle.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml"
+  ],
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness"
+  ],
+  "engines": {
+    "node": "^22.19 || >=24",
+    "dsh": ">=0.1.0-rc.6"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [],
+      "external": [],
+      "immediately": false
+    }
+  },
+  "scripts": {
+    "dev": "node demo/serve.mjs",
+    "build": "node scripts/build.mjs && node scripts/build-client.mjs",
+    "prepublishOnly": "node scripts/build.mjs && node scripts/build-client.mjs",
+    "test": "node --test tests/markers.test.ts tests/questions.test.ts tests/store.test.ts"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12"
+  }
+}

@@ -1,0 +1,286 @@
+import type { Context } from '@deepseek-ai/cordis';
+import React from 'react';
+
+import { createBrowserStorage } from '../core/indexeddb-storage.ts';
+import { StudyArchive } from '../core/store.ts';
+import { ArchivePanel } from '../ui/archive-panel.ts';
+import {
+  createStudyUi,
+  type ExplainRequest,
+  type ExplainResult,
+  type StudyUi,
+} from '../ui/app.ts';
+import { STYLES } from '../ui/styles.js';
+
+export const name = 'dsh-study-archive/client';
+export const inject = ['slots'];
+
+declare global {
+  interface Window {
+    /** 宿主把模型解释接进来；未提供时使用占位文案 */
+    dshStudyExplain?: (request: ExplainRequest) => Promise<ExplainResult> | ExplainResult;
+  }
+}
+
+interface AnchorProps {
+  messageId?: string;
+}
+
+interface MountProps {
+  sessionId?: string;
+}
+
+function injectStyles(): () => void {
+  const style = document.createElement('style');
+  style.dataset.studyArchive = '';
+  style.textContent = STYLES;
+  document.head.appendChild(style);
+  return () => style.remove();
+}
+
+/** 每条 AI 回复旁放一个不可见锚点，轨道用它定位 messageId */
+function Anchor(props: AnchorProps): React.ReactElement | null {
+  if (!props.messageId) return null;
+  return React.createElement('span', {
+    className: 'qa-anchor',
+    'data-message-id': props.messageId,
+    'aria-hidden': 'true',
+  });
+}
+
+/** 会话 header 上的全局档案入口，点击后让当前 StudyUi 打开跨会话档案 */
+function HeaderArchiveAction(): React.ReactElement {
+  return React.createElement(
+    'button',
+    {
+      type: 'button',
+      className: 'qa-header-btn',
+      title: '全局学习档案',
+      'aria-label': '全局学习档案',
+      onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+        window.dispatchEvent(
+          new CustomEvent('study-archive:open-global', {
+            detail: { rect: event.currentTarget.getBoundingClientRect() },
+          }),
+        );
+      },
+    },
+    'Q',
+  );
+}
+
+function findScrollParent(element: HTMLElement): HTMLElement | null {
+  // 找最近的可滚动祖先；不要求当前已溢出（内容少时 scrollHeight 可能 == clientHeight），
+  // 否则短会话里整个插件 UI 都不会初始化。
+  let current = element.parentElement;
+  while (current) {
+    const overflow = getComputedStyle(current).overflowY;
+    if ((overflow === 'auto' || overflow === 'scroll') && current.clientHeight > 0) {
+      return current;
+    }
+    current = current.parentElement;
+  }
+  return null;
+}
+
+function Mount(props: MountProps): React.ReactElement {
+  const ref = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    const sessionId = props.sessionId;
+    if (!sessionId) return;
+
+    let disposed = false;
+    let retry = 0;
+    let ui: StudyUi | null = null;
+    let wrapper: HTMLElement | null = null;
+    let chat: HTMLElement | null = null;
+    let observer: ResizeObserver | null = null;
+
+    const sync = (): void => {
+      if (!wrapper || !chat) return;
+      const rect = chat.getBoundingClientRect();
+      wrapper.style.top = `${rect.top}px`;
+      wrapper.style.left = `${rect.left}px`;
+      wrapper.style.width = `${rect.width}px`;
+      wrapper.style.height = `${rect.height}px`;
+    };
+
+    const start = (): boolean => {
+      // 只认当前可见会话里的锚点，避免切会话时抓到隐藏会话的节点
+      const anchor = Array.from(document.querySelectorAll<HTMLElement>('.qa-anchor')).find(
+        (element) => element.getClientRects().length > 0,
+      );
+      if (!anchor) return false;
+      chat = findScrollParent(anchor);
+      if (!chat) return false;
+
+      wrapper = document.createElement('div');
+      wrapper.className = 'qa-dsh-rail';
+      const railHost = document.createElement('div');
+      railHost.className = 'qa-rail';
+      wrapper.appendChild(railHost);
+      document.body.appendChild(wrapper);
+      sync();
+
+      observer = new ResizeObserver(sync);
+      observer.observe(chat);
+      window.addEventListener('resize', sync);
+
+      const scrollParent = chat;
+      void StudyArchive.open(createBrowserStorage()).then((archive) => {
+        if (disposed) return;
+        ui = createStudyUi({
+          archive,
+          sessionId,
+          chat: scrollParent,
+          railHost,
+          explain: async (request) => {
+            if (window.dshStudyExplain) {
+              try {
+                return await window.dshStudyExplain(request);
+              } catch (error) {
+                return {
+                  explanation: `解释失败：${(error as Error)?.message ?? '未知错误'}`,
+                  kind: 'term',
+                  summary: request.text.slice(0, 12),
+                };
+              }
+            }
+            return {
+              explanation: `「${request.text}」的讲解还没接入模型。`,
+              kind: 'term',
+              summary: request.text,
+            };
+          },
+        });
+      });
+      return true;
+    };
+
+    // 低频轮询等待首条消息锚点出现；不要用 rAF 60fps 空转，否则会话一长页面会明显卡顿
+    const tick = (): void => {
+      if (disposed || start()) return;
+      retry = window.setTimeout(tick, 500);
+    };
+    tick();
+
+    return () => {
+      disposed = true;
+      window.clearTimeout(retry);
+      observer?.disconnect();
+      window.removeEventListener('resize', sync);
+      ui?.destroy();
+      wrapper?.remove();
+    };
+  }, [props.sessionId]);
+
+  return React.createElement('div', { ref, hidden: true, 'data-study-archive-mount': '' });
+}
+
+export function apply(ctx: Context): void {
+  const slots = (ctx as unknown as { slots: any }).slots;
+  ctx.effect(() => injectStyles());
+
+  // 宿主模型解释接口：客户端只发片段，密钥留在宿主
+  ctx.effect(() => {
+    window.dshStudyExplain = async (request) => {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 60000);
+      try {
+        const response = await fetch('/study-archive/explain', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-study-archive': '1' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            text: request.text,
+            context: request.context,
+            messageId: request.messageId,
+            rangeStart: request.rangeStart,
+          }),
+        });
+        if (!response.ok) {
+          const detail = (await response.json().catch(() => ({}))) as { error?: string };
+          throw new Error(detail.error ?? `explain failed: ${response.status}`);
+        }
+        return (await response.json()) as ExplainResult;
+      } finally {
+        window.clearTimeout(timer);
+      }
+    };
+    return () => {
+      delete window.dshStudyExplain;
+    };
+  });
+
+  // 全局档案面板：独立于对话挂载，空会话 / 插件 UI 未初始化时也能打开
+  ctx.effect(() => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const panel = new ArchivePanel(root, () => {});
+
+    const onOpen = (event: Event): void => {
+      const rect =
+        (event as CustomEvent<{ rect?: DOMRect }>).detail?.rect ??
+        new DOMRect(window.innerWidth - 220, 56, 0, 0);
+      void StudyArchive.open(createBrowserStorage()).then((archive) => {
+        panel.open(
+          rect,
+          [...archive.state.archives],
+          archive.state.topics,
+          (entry) => {
+            panel.close();
+            window.dispatchEvent(
+              new CustomEvent('study-archive:open-entry', { detail: { entry } }),
+            );
+          },
+          async (entry) => {
+            await archive.removeArchive(entry.id);
+          },
+        );
+      });
+    };
+
+    window.addEventListener('study-archive:open-global', onOpen);
+    return () => {
+      window.removeEventListener('study-archive:open-global', onOpen);
+      panel.close();
+      root.remove();
+    };
+  });
+
+  slots.inject('conversation.chat.assistant-actions', () =>
+    slots.register(
+      {
+        name: 'conversation.chat.assistant-actions',
+        id: 'study-archive-anchor',
+        order: 45,
+      },
+      Anchor,
+    ),
+  );
+
+  // 会话 header 上的全局档案入口（排在「更多操作」左侧）
+  slots.inject('conversation.session.header.actions', () =>
+    slots.register(
+      {
+        name: 'conversation.session.header.actions',
+        id: 'study-archive-global',
+        order: 10,
+      },
+      HeaderArchiveAction,
+    ),
+  );
+
+  slots.inject('conversation.input.dock', () =>
+    slots.register(
+      {
+        name: 'conversation.input.dock',
+        id: 'study-archive-mount',
+        order: 45,
+        inject: (sessionId: string) => ({ sessionId }),
+      },
+      Mount,
+    ),
+  );
+}

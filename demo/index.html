@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>学习档案 · 交互 Demo</title>
+    <link rel="stylesheet" href="/src/ui/styles.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="topbar">
+        <div>
+          <h1>AI 对话学习档案</h1>
+          <p>划选对话里的任意一段就地解释；点 × 收为右侧标记；拖滑块遍历全部问题。</p>
+        </div>
+        <label class="switch">
+          <input id="record-toggle" type="checkbox" checked />
+          <span class="switch__track"></span>
+          <span class="switch__label">自动记入档案</span>
+        </label>
+      </header>
+
+      <section class="stage">
+        <div class="chat" id="chat" aria-label="对话"></div>
+        <div class="qa-rail" id="rail" aria-label="问题区"></div>
+      </section>
+    </main>
+
+    <script type="module" src="/demo/main.ts"></script>
+  </body>
+</html>
