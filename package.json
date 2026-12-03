@@ -3,7 +3,16 @@
   "version": "0.1.0",
   "type": "module",
   "description": "AI 对话学习档案：选段就地解释，沉淀为可复盘的学习档案",
+  "author": "wailinsama",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wailinsama/wailinsama-AI-.git"
+  },
+  "homepage": "https://github.com/wailinsama/wailinsama-AI-#readme",
+  "bugs": {
+    "url": "https://github.com/wailinsama/wailinsama-AI-/issues"
+  },
   "main": "lib/plugin/index.js",
   "exports": {
     ".": "./lib/plugin/index.js",
@@ -17,7 +26,12 @@
   ],
   "keywords": [
     "dsh-plugin",
-    "deepseek-harness"
+    "deepseek-harness",
+    "dsh",
+    "study-archive",
+    "learning",
+    "notes",
+    "spaced-repetition"
   ],
   "engines": {
     "node": "^22.19 || >=24",
