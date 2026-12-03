@@ -1,6 +1,7 @@
 import type { StudyArchive } from '../core/store.ts';
 import type { ArchiveEntry, QuestionEntry, QuestionKind } from '../core/types.ts';
 import { ArchivePanel } from './archive-panel.ts';
+import { backupFilename, downloadJson } from './export.ts';
 import { ExplainPopover } from './popover.ts';
 import { QuestionRail } from './rail.ts';
 
@@ -104,15 +105,26 @@ export function createStudyUi(options: StudyUiOptions): StudyUi {
   }
 
   function openPanel(anchor: DOMRect): void {
-    panel.open(
-      anchor,
-      archive.listArchives(sessionId),
-      archive.state.topics,
-      openArchiveEntry,
-      async (entry) => {
+    panel.open(anchor, archive.listArchives(sessionId), archive.state.topics, {
+      onOpen: openArchiveEntry,
+      onDelete: async (entry) => {
         await archive.removeArchive(entry.id);
       },
-    );
+      onUpdate: async (id, patch) => {
+        await archive.updateArchive(id, patch);
+      },
+      onReview: async (id, known) => {
+        await archive.reviewArchive(id, known);
+      },
+      onBackup: () => {
+        downloadJson(backupFilename(), archive.exportState());
+      },
+      onImport: async (text) => {
+        await archive.importState(JSON.parse(text));
+        refresh();
+        openPanel(anchor);
+      },
+    });
   }
 
   /** 全局档案面板由 client.ts 独立挂载；这里只接收它选中的条目 */

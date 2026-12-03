@@ -49,3 +49,24 @@ export function exportFilename(): string {
   const pad = (n: number): string => String(n).padStart(2, '0');
   return `学习档案-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.md`;
 }
+
+/** 触发浏览器下载一个 JSON 文件（全量备份用） */
+export function downloadJson(filename: string, data: unknown): void {
+  const blob = new Blob([JSON.stringify(data, null, 2)], {
+    type: 'application/json;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function backupFilename(): string {
+  const d = new Date();
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `学习档案备份-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.json`;
+}

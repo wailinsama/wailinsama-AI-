@@ -4,6 +4,7 @@ import React from 'react';
 import { createBrowserStorage } from '../core/indexeddb-storage.ts';
 import { StudyArchive } from '../core/store.ts';
 import { ArchivePanel } from '../ui/archive-panel.ts';
+import { backupFilename, downloadJson } from '../ui/export.ts';
 import {
   createStudyUi,
   type ExplainRequest,
@@ -224,20 +225,33 @@ export function apply(ctx: Context): void {
         (event as CustomEvent<{ rect?: DOMRect }>).detail?.rect ??
         new DOMRect(window.innerWidth - 220, 56, 0, 0);
       void StudyArchive.open(createBrowserStorage()).then((archive) => {
-        panel.open(
-          rect,
-          [...archive.state.archives],
-          archive.state.topics,
-          (entry) => {
-            panel.close();
-            window.dispatchEvent(
-              new CustomEvent('study-archive:open-entry', { detail: { entry } }),
-            );
-          },
-          async (entry) => {
-            await archive.removeArchive(entry.id);
-          },
-        );
+        const openFresh = (): void => {
+          panel.open(rect, [...archive.state.archives], archive.state.topics, {
+            onOpen: (entry) => {
+              panel.close();
+              window.dispatchEvent(
+                new CustomEvent('study-archive:open-entry', { detail: { entry } }),
+              );
+            },
+            onDelete: async (entry) => {
+              await archive.removeArchive(entry.id);
+            },
+            onUpdate: async (id, patch) => {
+              await archive.updateArchive(id, patch);
+            },
+            onReview: async (id, known) => {
+              await archive.reviewArchive(id, known);
+            },
+            onBackup: () => {
+              downloadJson(backupFilename(), archive.exportState());
+            },
+            onImport: async (text) => {
+              await archive.importState(JSON.parse(text));
+              openFresh();
+            },
+          });
+        };
+        openFresh();
       });
     };
 

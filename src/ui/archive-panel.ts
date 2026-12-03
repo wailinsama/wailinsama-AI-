@@ -1,5 +1,7 @@
 import type { ArchiveEntry, QuestionKind, Topic } from '../core/types.ts';
+import { ArchiveEditor } from './archive-editor.ts';
 import { buildMarkdown, copyText, downloadMarkdown, exportFilename } from './export.ts';
+import { ReviewSession } from './review.ts';
 import { guardScrollLayer } from './scroll-guard.ts';
 
 const KIND_LABEL: Record<QuestionKind, string> = {
@@ -16,11 +18,57 @@ function escapeHtml(value: string): string {
   );
 }
 
+/** 自定义危险操作确认框（原生 confirm 在部分环境会被自动跳过，故自绘） */
+function confirmDanger(message: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const mask = document.createElement('div');
+    mask.className = 'qa-editor-mask';
+    mask.innerHTML = `
+      <div class="qa-confirm" role="alertdialog" aria-label="确认删除">
+        <p class="qa-confirm__msg"></p>
+        <div class="qa-confirm__foot">
+          <button class="qa-confirm__cancel" type="button">取消</button>
+          <button class="qa-confirm__ok" type="button">删除</button>
+        </div>
+      </div>`;
+    mask.querySelector('.qa-confirm__msg')!.textContent = message;
+    const done = (value: boolean): void => {
+      mask.remove();
+      resolve(value);
+    };
+    mask.querySelector('.qa-confirm__cancel')?.addEventListener('click', () => done(false));
+    mask.querySelector('.qa-confirm__ok')?.addEventListener('click', () => done(true));
+    mask.addEventListener('click', (event) => {
+      if (event.target === mask) done(false);
+    });
+    document.body.appendChild(mask);
+    mask.querySelector<HTMLButtonElement>('.qa-confirm__ok')?.focus();
+  });
+}
+
+export interface PanelActions {
+  onOpen: (entry: ArchiveEntry) => void;
+  onDelete?: (entry: ArchiveEntry) => Promise<void> | void;
+  /** 编辑保存：更新标题/内容/标签 */
+  onUpdate?: (
+    id: string,
+    patch: { title: string; content: string; tags: string[] },
+  ) => Promise<void> | void;
+  /** 复习打分 */
+  onReview?: (id: string, known: boolean) => Promise<void> | void;
+  /** 全量备份：导出全部数据为 JSON */
+  onBackup?: () => void;
+  /** 全量导入：从 JSON 备份恢复，成功后由调用方刷新面板 */
+  onImport?: (jsonText: string) => Promise<void> | void;
+}
+
 export class ArchivePanel {
   #root: HTMLElement;
   #el: HTMLElement | null = null;
   #cleanupScroll: (() => void) | null = null;
   #onClose: () => void;
+  #editor = new ArchiveEditor();
+  #review = new ReviewSession();
 
   constructor(root: HTMLElement, onClose: () => void) {
     this.#root = root;
@@ -35,11 +83,11 @@ export class ArchivePanel {
     anchor: DOMRect,
     archives: readonly ArchiveEntry[],
     topics: readonly Topic[],
-    onOpen: (entry: ArchiveEntry) => void,
-    onDelete?: (entry: ArchiveEntry) => Promise<void> | void,
+    actions: PanelActions,
   ): void {
     this.close();
 
+    const { onOpen, onDelete, onUpdate, onReview, onBackup, onImport } = actions;
     let items = archives.slice();
     const groups = new Map<string, ArchiveEntry[]>();
     for (const archive of items) {
@@ -59,6 +107,9 @@ export class ArchivePanel {
       <div class="qa-panel__head">
         <strong>学习档案</strong>
         <span class="qa-panel__n">${archives.length} 条</span>
+        <button class="qa-panel__review" type="button" title="复习这些条目">复习</button>
+        <button class="qa-panel__backup" type="button" title="备份全部数据为 JSON">备份</button>
+        <button class="qa-panel__import" type="button" title="从 JSON 备份恢复">导入</button>
         <button class="qa-panel__export" type="button">导出</button>
         <button class="qa-panel__close" type="button" aria-label="关闭">×</button>
       </div>
@@ -89,8 +140,13 @@ export class ArchivePanel {
               <button class="qa-entry" type="button" data-archive-id="${entry.id}" data-kind="${entry.kind}" data-text="${escapeHtml(text)}">
                 <span class="qa-entry__top">
                   <span class="qa-entry__title">${escapeHtml(entry.title)}</span>
-                  <span class="qa-entry__del" data-del="${entry.id}" role="button" aria-label="删除这条" title="删除这条">
-                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h12M5.5 4V2.5h5V4M6.5 6.5v5M9.5 6.5v5M3.5 4l.7 9a1 1 0 0 0 1 .9h5.6a1 1 0 0 0 1-.9l.7-9"/></svg>
+                  <span class="qa-entry__ops">
+                    <span class="qa-entry__edit" data-edit="${entry.id}" role="button" aria-label="编辑这条" title="编辑这条">
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11.3 2.3a1.4 1.4 0 0 1 2 2L5 12.6l-2.6.6.6-2.6z"/></svg>
+                    </span>
+                    <span class="qa-entry__del" data-del="${entry.id}" role="button" aria-label="删除这条" title="删除这条">
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h12M5.5 4V2.5h5V4M6.5 6.5v5M9.5 6.5v5M3.5 4l.7 9a1 1 0 0 0 1 .9h5.6a1 1 0 0 0 1-.9l.7-9"/></svg>
+                    </span>
                   </span>
                 </span>
                 <span class="qa-entry__meta">
@@ -111,7 +167,7 @@ export class ArchivePanel {
     this.#root.appendChild(el);
     this.#el = el;
 
-    const width = el.offsetWidth || 340;
+    const width = el.offsetWidth || 440;
     const height = el.offsetHeight || 440;
     const railReserve = window.matchMedia('(max-width: 900px)').matches ? 150 : 186;
     const left = Math.max(
@@ -166,6 +222,44 @@ export class ArchivePanel {
 
       exportBtn?.addEventListener('click', () => setSelectMode(true));
       cancelBtn?.addEventListener('click', () => setSelectMode(false));
+
+      // —— 全量备份 / 导入 ——
+      const fileInput = document.createElement('input');
+      fileInput.type = 'file';
+      fileInput.accept = 'application/json,.json';
+      fileInput.style.display = 'none';
+      el.appendChild(fileInput);
+
+      el.querySelector('.qa-panel__backup')?.addEventListener('click', () => onBackup?.());
+      el.querySelector('.qa-panel__import')?.addEventListener('click', () => fileInput.click());
+      fileInput.addEventListener('change', () => {
+        const file = fileInput.files?.[0];
+        if (!file || !onImport) return;
+        void file
+          .text()
+          .then((text) => onImport(text))
+          .catch((error: unknown) => {
+            window.alert((error as Error)?.message ?? '导入失败：文件无法解析');
+          })
+          .finally(() => {
+            fileInput.value = '';
+          });
+      });
+
+      // —— 复习：逐条翻卡打分，结束后刷新掌握度圆点 ——
+      el.querySelector('.qa-panel__review')?.addEventListener('click', () => {
+        if (!onReview) return;
+        this.#review.start(items, onReview, () => {
+          scroll.querySelectorAll<HTMLElement>('.qa-entry').forEach((node) => {
+            const entry = items.find((item) => item.id === node.dataset.archiveId);
+            const dots = node.querySelector('.qa-entry__dots');
+            if (entry && dots) {
+              const m = Math.max(0, Math.min(3, entry.mastery));
+              dots.textContent = '●'.repeat(m) + '○'.repeat(3 - m);
+            }
+          });
+        });
+      });
       copyBtn?.addEventListener('click', async () => {
         const entries = picked();
         if (!entries.length || !copyBtn) return;
@@ -246,7 +340,29 @@ export class ArchivePanel {
         });
       });
       // 条目点击：勾选模式下切换选中，否则二次点开查看解释
-      scroll.addEventListener('click', (event) => {
+      scroll.addEventListener('click', async (event) => {
+        // 编辑
+        const editBtn = (event.target as HTMLElement).closest<HTMLElement>('.qa-entry__edit');
+        if (editBtn) {
+          event.stopPropagation();
+          const entry = items.find((item) => item.id === editBtn.dataset.edit);
+          if (entry) {
+            this.#editor.open(entry, async (input) => {
+              await onUpdate?.(entry.id, input);
+              const idx = items.findIndex((item) => item.id === entry.id);
+              if (idx < 0) return;
+              items[idx] = { ...items[idx], ...input };
+              const host = editBtn.closest<HTMLElement>('.qa-entry');
+              const titleEl = host?.querySelector('.qa-entry__title');
+              if (titleEl) titleEl.textContent = items[idx].title;
+              if (host) {
+                const e = items[idx];
+                host.dataset.text = `${e.title} ${e.content} ${e.tags.join(' ')} ${KIND_LABEL[e.kind]} ${e.kind} ${topicName(e.topicId)}`;
+              }
+            });
+          }
+          return;
+        }
         // 优先处理删除：点垃圾桶不进入勾选/打开逻辑
         const delBtn = (event.target as HTMLElement).closest<HTMLElement>('.qa-entry__del');
         if (delBtn) {
@@ -254,6 +370,8 @@ export class ArchivePanel {
           const host = delBtn.closest<HTMLElement>('.qa-entry');
           const target = items.find((item) => item.id === delBtn.dataset.del);
           if (host && target && onDelete) {
+            const ok = await confirmDanger(`确定删除「${target.title}」这条档案吗？此操作不可撤销。`);
+            if (!ok) return;
             void Promise.resolve(onDelete(target)).then(() => {
               items = items.filter((item) => item.id !== target.id);
               host.remove();
@@ -289,6 +407,8 @@ export class ArchivePanel {
   close(): void {
     this.#cleanupScroll?.();
     this.#cleanupScroll = null;
+    this.#editor.close();
+    this.#review.close();
     this.#el?.remove();
     this.#el = null;
   }

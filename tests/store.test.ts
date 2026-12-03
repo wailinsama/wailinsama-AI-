@@ -116,3 +116,59 @@ test('删除档案会清掉问题的归档标记，但保留问题本身', async
   assert.equal(questions[0].archiveId, undefined);
   assert.equal(archive.state.profile.stats.totalArchives, 0);
 });
+
+test('全量备份导出后可导入恢复', async () => {
+  const archive = await StudyArchive.open(new MemoryStorage());
+  const q = await archive.addQuestion(input);
+  await archive.recordAnswer(q.id, { explanation: '解释' });
+
+  const json = JSON.stringify(archive.exportState());
+
+  // 模拟换机：全新存储 + 导入
+  const restored = await StudyArchive.open(new MemoryStorage());
+  await restored.importState(JSON.parse(json));
+  assert.equal(restored.listArchives('s1').length, 1);
+  assert.equal(restored.listQuestions('s1').length, 1);
+});
+
+test('导入非法备份抛错', async () => {
+  const archive = await StudyArchive.open(new MemoryStorage());
+  await assert.rejects(() => archive.importState({} as never), /格式/);
+});
+
+test('编辑档案可改标题/内容/标签', async () => {
+  const archive = await StudyArchive.open(new MemoryStorage());
+  const q = await archive.addQuestion(input);
+  const result = await archive.recordAnswer(q.id, { explanation: '旧内容' });
+  const id = result.archive!.id;
+
+  const updated = await archive.updateArchive(id, {
+    title: '新标题',
+    content: '新内容',
+    tags: ['缓存', 'Redis'],
+  });
+  assert.equal(updated.title, '新标题');
+  assert.equal(updated.content, '新内容');
+  assert.deepEqual(updated.tags, ['缓存', 'Redis']);
+});
+
+test('复习打分更新掌握度和复习次数，掌握度封顶3', async () => {
+  const archive = await StudyArchive.open(new MemoryStorage());
+  const q = await archive.addQuestion(input);
+  const result = await archive.recordAnswer(q.id, { explanation: '解释' });
+  const id = result.archive!.id;
+  assert.equal(result.archive!.mastery, 0);
+
+  const known = await archive.reviewArchive(id, true);
+  assert.equal(known.mastery, 1);
+  assert.equal(known.reviewCount, 1);
+
+  const unknown = await archive.reviewArchive(id, false);
+  assert.equal(unknown.mastery, 0);
+  assert.equal(unknown.reviewCount, 2);
+
+  await archive.reviewArchive(id, true);
+  await archive.reviewArchive(id, true);
+  const capped = await archive.reviewArchive(id, true);
+  assert.equal(capped.mastery, 3);
+});
